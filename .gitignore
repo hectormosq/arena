@@ -1,0 +1,11 @@
+# Local agent settings
+.claude/settings.local.json
+
+# Build output (future Rust workspace)
+/target/
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.vscode/
+*.swp

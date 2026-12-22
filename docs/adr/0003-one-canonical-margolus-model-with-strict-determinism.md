@@ -1,0 +1,31 @@
+# Run one canonical Margolus block model on every backend, with strict cross-backend determinism
+
+Every **Simulation Backend** (CPU, GPU, and hybrid) advances a **World** with the same model: Margolus 2×2 blocks in storage space (square row-major or hex `odd-r`), whose alignment cycles through the offsets `(0,0)`, `(1,1)`, `(1,0)`, `(0,1)` across **Sub-steps**, with integer-only rules and a stateless `pcg4d(block_x, block_y, global_substep, world_seed)` hash as the only source of randomness. Given the same seed and the same **Command** log, all backends must produce a bit-identical grid. We chose this over the research baseline (64×64 chunks with 4-phase checkerboard stepping on CPU, Margolus on GPU) because two different models can never agree bit for bit. With one model, CPU and GPU can be tested against each other with checksums, the hybrid mode can split work freely, and runs can be replayed exactly.
+
+## Considered Options
+
+- **Per-backend models (4-phase chunk stepping on CPU, Margolus on GPU), deterministic only per backend:** Lets the CPU move a **Cell** several steps in place, which levels water faster, but CPU and GPU can only be compared statistically, and a hybrid split would show seams where the two models meet.
+- **Non-deterministic fast path (race-decided GPU atomics, scatter claim/resolve):** Allows ballistic, multi-**Cell** motion, but runs diverge from one another, and bugs cannot be reproduced from a seed.
+- **3-coloring for hex instead of 2×2 offset blocks:** Race-free on a hex **Lattice**, but needs a second kernel structure, which works against ADR-0002's goal of one shared grid and pipeline.
+
+## Consequences
+
+- No floating point anywhere in **Tick** advancement; every probability in the **Element** property table is a `u8` threshold out of 256.
+- Since each block is processed exactly once per **Sub-step**, the **Cell** needs no clock bit. The **Cell** is one 32-bit word: `element: u8`, `shade: u8`, `state: u16`. Bits 0–1 of `state` hold the **Flow Direction** (amended after the ticket 09 prototype, below); the other bits are reserved and zero.
+- No velocity: a **Cell** moves at most one **Cell** per **Sub-step**. Faster motion costs more **Sub-steps** per **Tick**. With **Flow Direction**, leveling time grows about linearly with basin width (about 5 200 **Ticks**, ~86 s at 60 **Ticks**/s, for a 1024-**Cell**-wide basin at depth 48), and the user accepted that.
+- **Commands** are applied only at the start of a **Tick**, in a canonical order. The **Tick** rate is fixed and never derived from frame time; an overloaded backend runs in slow motion instead of changing the result.
+- Chunk sleeping is a pure optimization: a chunk sleeps only if no block in it can change under any hash value. Sleeping must give the same checksum as no sleeping. Because randomness is keyed by position, skipping blocks never shifts the randomness of other blocks.
+- The hex 2×2 offset blocks do not hold all six neighbor links equally (a block has 5 of the 6 possible adjacencies, which differ by row parity). Any bias this causes has to be measured, and each **Lattice** needs its own mass-conservation test.
+
+## Amendment (ticket 09 prototype): Flow Direction
+
+The offset cycle `(0,0)`, `(1,1)`, `(1,0)`, `(0,1)` repeats the x alignment on consecutive **Sub-steps** (x offsets 0, 1, 1, 0). When lateral moves are stateless, the second **Sub-step** undoes each symmetric lateral swap, so water freezes into a 45° slope and never levels. On hex it also drifts about +5 **Cells** to the right. We keep the cycle and add a **Flow Direction**: an **Element** whose `flow` flag is set in the property table stores a left/right direction in `state` bits 0–1 (bit 1 = has a direction, bit 0 = right). The direction is chosen by the block hash the first time the **Element** gets a lateral chance. Afterwards it moves laterally only that way, and it reverses when its block shows a solid or its own **Element** on that side. Water has `flow` on. Gas was not measured with it; its default is set during implementation tuning.
+
+Considered and rejected in the prototype:
+- **Classic diagonal cycle `(0,0)`, `(1,1)`:** Levels square water, but on hex each row parity meets only one x alignment, so some down links never occur and sand forms 88° columns.
+- **8-step cycle (each diagonal pair twice):** Still undoes lateral swaps, and the hex drift grows to +12 **Cells**.
+- **Lateral "creep" for powders to soften the hex pile angle:** Not adopted. The hex pile (~63° on screen, ~60° on true hexagons) was accepted as is.
+
+Tuning defaults, accepted after the user tried the prototype: sand `slide` 255 and `sink` 64 (the user wants it below 70, because sand grains are loose); water `slide` 255, `disperse` 255, `flow` on; gas `slide` 255, `disperse` 192; 4 **Sub-steps** per **Tick**. A declared **Transition** (gas → water under a **Wall**, 8/256 per **Sub-step**) fit the property table with no redesign and needed no `state` bits. Conservation and replay held on both **Lattices**. Even so, the MVP ships no **Transitions**.
+
+MVP boundary, confirmed by the user: no velocity or momentum (so no waves when pouring), no friction or settling dynamics for powders, no phase changes or precipitation, no temperature, no pressure fields. They move to a later phase. Within the MVP, a denser **Element** sinks through a liquid faster only through its own `sink` value; free fall through empty space stays one **Cell** per **Sub-step** for every **Element**. One defect stays in scope: an isolated fluid **Cell** that bounces forever under its **Flow Direction** must come to rest, so that its chunk can sleep.
