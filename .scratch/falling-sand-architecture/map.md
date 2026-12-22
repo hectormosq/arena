@@ -2,6 +2,8 @@
 
 <!-- Label: wayfinder:map -->
 
+> **Archived.** This map now lives at [hectormosq/arena#12](https://github.com/hectormosq/arena/issues/12), with tickets 01–11 as GitHub issues #1–#11. This file and `issues/` are read-only history.
+
 ## Destination
 
 Produce an implementation-ready architectural specification and core ADRs for a Windows-native falling-sand physics sandbox (sand, water, gas; ~1920×1080 = ~2M cells at 60 FPS) with runtime-configurable CPU, GPU, and hybrid execution backends, clean decoupled architecture reusable across future sandboxes, and a settled design for hexagonal vs. square cell geometry and logical unit scaling.
