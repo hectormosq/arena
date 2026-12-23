@@ -10,7 +10,7 @@ Every **Simulation Backend** (CPU, GPU, and hybrid) advances a **World** with th
 
 ## Consequences
 
-- No floating point anywhere in **Tick** advancement; every probability in the **Element** property table is a `u8` threshold out of 256.
+- No floating point anywhere in **Tick** advancement; every probability in the **Element** property table is a `u8` threshold out of 256. Which **Element** may displace which (only into less dense fluids, never through a powder) is set by ADR-0006.
 - Since each block is processed exactly once per **Sub-step**, the **Cell** needs no clock bit. The **Cell** is one 32-bit word: `element: u8`, `shade: u8`, `state: u16`. Bits 0–1 of `state` hold the **Flow Direction** or **Rest**, and bits 2–3 a reversal counter (amended after the ticket 09 and ticket 10 prototypes, below); the other 12 bits are reserved and zero.
 - No velocity: a **Cell** moves at most one **Cell** per **Sub-step**. Faster motion costs more **Sub-steps** per **Tick**. With **Flow Direction**, leveling time grows about linearly with basin width (about 5 200 **Ticks**, ~86 s at 60 **Ticks**/s, for a 1024-**Cell**-wide basin at depth 48), and the user accepted that. This figure is under review: the ticket 10 bench measured about 38 400 **Ticks** with the same code (see [Reconcile Water Leveling Speed](https://github.com/hectormosq/arena/issues/13)).
 - **Commands** are applied only at the start of a **Tick**, in a canonical order. The **Tick** rate is fixed and never derived from frame time; an overloaded backend runs in slow motion instead of changing the result.

@@ -17,11 +17,15 @@ A single discrete slot of a **World**, arranged by its **Lattice**, that holds a
 _Avoid_: Voxel, sprite
 
 **Archetype**:
-One of a small, closed set of movement behaviors (powder, liquid, gas, static) that an **Element** follows; a new **Element** reuses an **Archetype**, while a new kind of behavior needs a new **Archetype**.
+One of a small, closed set of movement behaviors (void, powder, liquid, gas, static) that an **Element** follows; a new **Element** reuses an **Archetype**, while a new kind of behavior needs a new **Archetype**.
 _Avoid_: Element type, material class, behavior script
 
+**Empty**:
+The **Element** that fills a **Cell** holding no material; it follows the void **Archetype**, never moves on its own, and is only displaced, and it has a density so that gases rise through it.
+_Avoid_: Air, nothing, null
+
 **Wall**:
-The immovable **Element** of the static **Archetype**, which never moves or swaps; the edges of every **World** behave as **Wall**.
+The immovable **Element** of the static **Archetype** that the edges of every **World** behave as; other static **Elements** may exist and differ from it only in appearance.
 _Avoid_: Stone, solid, border
 
 **Simulation Backend**:
