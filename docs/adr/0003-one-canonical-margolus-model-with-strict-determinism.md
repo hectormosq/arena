@@ -63,7 +63,7 @@ Considered and rejected:
 
 Leveling was limited by flux, not by how fast one **Cell** moves. Only the top of each terrace can move sideways (interior **Cells** are blocked by their own **Element**), so about one **Cell** per **Sub-step** crosses any column, in single file, and time grows with W · d. Faster single **Cells** alone (up to k **Cells** per **Sub-step**, any k from 4 to 64) gave about the same time.
 
-We add a row-local **flow pass** after each Margolus **Sub-step**. Only **Elements** with `flow` on and the liquid **Archetype** take part. Each row reads the row below as it was before the pass, so the result does not depend on row order (checked bit-identical when run bottom-up from a snapshot) and a GPU can run one thread group per row. A **Cell** is *supported* when no **Cell** below it (neither of the two, on hex) holds a lighter fluid; a *step down* is an Empty **Cell** that is not supported.
+We add a row-local **flow pass** after each Margolus **Sub-step**. Only **Elements** with `flow` on and the liquid **Archetype** take part. Each row reads the row below as it was before the pass, so the result does not depend on row order (checked bit-identical when run bottom-up from a snapshot) and a GPU can run one thread group per band of rows, processed top to bottom, copying only the row under each band (ADR-0007). A **Cell** is *supported* when no **Cell** below it (neither of the two, on hex) holds a lighter fluid; a *step down* is an Empty **Cell** that is not supported.
 
 1. **Steer:** a run of liquid in the row whose neighboring Empty run holds a step down on exactly one side turns, as a whole, toward that side; each supported **Cell** of the run takes that **Flow Direction** and clears its counter.
 2. **Aim:** a supported **Cell** with no direction yet and Empty beside it faces that side (the hash breaks a tie).
@@ -79,7 +79,7 @@ Measured with 4 **Sub-steps** (bench and raw results on the throwaway branch [`p
 Accepted by the user:
 - **k = 32**, although water now moves sideways up to 32 times faster than it falls: a dam collapses in about a second, and air pockets are briefly trapped and rise out.
 - **Hex misses the target by about 1.4×.** The target applies to the default **Lattice** (square, ADR-0002), and hex was only to be measured. On hex the dam collapses slowly at first, because a face **Cell** on an odd row has an Empty **Cell** below it, counts as unsupported, and drips down the face instead of leaving. A hex-specific fix is deferred.
-- **Reach along the whole Empty run** for steer and drop wake. On the GPU this is one segmented scan per row, at the same cost for any reach. Sleeping still never changes the result. A change along a run makes the whole row rescan, but it wakes only the chunks whose **Cells** the pass actually writes. Kept after ticket 16 measured the CPU cost (below).
+- **Reach along the whole Empty run** for steer and drop wake. On the GPU this is one segmented scan per row (ADR-0007), at the same cost for any reach. Sleeping still never changes the result. A change along a run makes the whole row rescan, but it wakes only the chunks whose **Cells** the pass actually writes. Kept after ticket 16 measured the CPU cost (below).
 - **Cost:** the pass adds about one more read and write of the grid per **Sub-step**. In the unoptimized JS prototype it took 2.7× (square) and 6.7× (hex) the time of a Margolus **Sub-step**; the CPU backend at 2M **Cells** was measured in ticket 16 (below).
 
 Considered and rejected:
