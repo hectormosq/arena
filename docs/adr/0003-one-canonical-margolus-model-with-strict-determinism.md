@@ -14,7 +14,7 @@ Every **Simulation Backend** (CPU, GPU, and hybrid) advances a **World** with th
 - Since each block is processed exactly once per **Sub-step**, the **Cell** needs no clock bit. The **Cell** is one 32-bit word: `element: u8`, `shade: u8`, `state: u16`. Bits 0–1 of `state` hold the **Flow Direction** or **Rest**, and bits 2–5 a reversal counter (amended after the ticket 09, 10, and 14 prototypes, below); the other 10 bits are reserved and zero.
 - No velocity: a **Cell** falls or rises at most one **Cell** per **Sub-step**, so faster vertical motion costs more **Sub-steps** per **Tick**. Sideways, a fluid **Cell** may travel up to k **Cells** per **Sub-step** in the row-local flow pass that follows each Margolus **Sub-step** (amendment after the ticket 14 prototype, below). With that pass, the reference dam break levels within 2 **Cells** in 1 930 **Ticks** (32 s) on the square **Lattice**, which meets the target set after ticket 13; hex takes about 5 000 (~83 s), which is accepted.
 - **Commands** are applied only at the start of a **Tick**, in a canonical order. The **Tick** rate is fixed and never derived from frame time; an overloaded backend runs in slow motion instead of changing the result.
-- Chunk sleeping is a pure optimization: a chunk sleeps only if no block in it can change under any hash value. Sleeping must give the same checksum as no sleeping. Because randomness is keyed by position, skipping blocks never shifts the randomness of other blocks. The flow pass looks along whole Empty runs in a row, so a change anywhere along a run that touches a chunk can wake it (ticket 14 amendment).
+- Chunk sleeping is a pure optimization: a chunk sleeps only if no block in it can change under any hash value. Sleeping must give the same checksum as no sleeping. Because randomness is keyed by position, skipping blocks never shifts the randomness of other blocks. The flow pass sleeps by row, not by chunk, and a chunk wakes only when one of the **Cells** it reads is written (rule in the ticket 16 amendment).
 - The hex 2×2 offset blocks do not hold all six neighbor links equally (a block has 5 of the 6 possible adjacencies, which differ by row parity). Any bias this causes has to be measured, and each **Lattice** needs its own mass-conservation test.
 
 ## Amendment (ticket 09 prototype): Flow Direction
@@ -79,8 +79,8 @@ Measured with 4 **Sub-steps** (bench and raw results on the throwaway branch [`p
 Accepted by the user:
 - **k = 32**, although water now moves sideways up to 32 times faster than it falls: a dam collapses in about a second, and air pockets are briefly trapped and rise out.
 - **Hex misses the target by about 1.4×.** The target applies to the default **Lattice** (square, ADR-0002), and hex was only to be measured. On hex the dam collapses slowly at first, because a face **Cell** on an odd row has an Empty **Cell** below it, counts as unsupported, and drips down the face instead of leaving. A hex-specific fix is deferred.
-- **Reach along the whole Empty run** for steer and drop wake. On the GPU this is one segmented scan per row, at the same cost for any reach. Sleeping still never changes the result, but a chunk can only sleep while no Empty run that touches it has changed, which widens chunk wake-up along the row. To revisit if the row scan dominates the CPU **Tick**.
-- **Cost:** the pass adds about one more read and write of the grid per **Sub-step**. In the unoptimized JS prototype it took 2.7× (square) and 6.7× (hex) the time of a Margolus **Sub-step**; the CPU backend at 2M **Cells** is the risk to measure.
+- **Reach along the whole Empty run** for steer and drop wake. On the GPU this is one segmented scan per row, at the same cost for any reach. Sleeping still never changes the result. A change along a run makes the whole row rescan, but it wakes only the chunks whose **Cells** the pass actually writes. Kept after ticket 16 measured the CPU cost (below).
+- **Cost:** the pass adds about one more read and write of the grid per **Sub-step**. In the unoptimized JS prototype it took 2.7× (square) and 6.7× (hex) the time of a Margolus **Sub-step**; the CPU backend at 2M **Cells** was measured in ticket 16 (below).
 
 Considered and rejected:
 - **Glide alone (up to k Cells along support, any k):** Flux stays single file, so time barely changes with k; fast **Cells** come to **Rest** on terraces and leveling stalls.
@@ -89,3 +89,20 @@ Considered and rejected:
 - **Drop wake within 64 Cells:** 7 % of a lake stayed stranded on a shelf when the gap to the hole grew past 64 **Cells**; within 256, 1–6 **Cells** remained.
 - **Hex support from one Cell below:** Faster at first, slower overall (960 × 540: 2 020 **Ticks** against 1 340).
 - **More Sub-steps for hex Worlds:** Not measured; would cost about 50 % more per **Tick**, and the ticket 13 decision keeps extra **Sub-steps** out of the target.
+
+## Amendment (ticket 16 prototype): CPU cost of the flow pass, and the sleeping rule
+
+A Rust + `rayon` port of the ticket 14 rule, bit-identical to the JS prototype, was timed at 1920 × 1080, **Cell Size** 1, 4 **Sub-steps** and 64 × 64 chunks. It ran on 8 threads (Ryzen 7 3700X, in a Linux container under WSL2, so the figures are to be rechecked natively). Bench and raw results are on the throwaway branch [`prototype/16-flow-pass-cost`](https://github.com/hectormosq/arena/tree/prototype/16-flow-pass-cost/.scratch/falling-sand-architecture/prototypes/16-flow-pass-cost).
+
+- **Budget:** on square, the worst p95 wall time per **Tick** is 8.8 ms with sleeping off (dam break) and 5.9 ms with it on, against 16.7 ms. A still lake costs 0.13 ms. On hex, the dam break reaches a p95 of 16.7 ms with sleeping off and 14.7 ms with it on during its first ~300 **Ticks**. Hex is not the default **Lattice**, so this is accepted, and its cost moves to the hex flow tuning of the next phase.
+- **The flow pass dominates the CPU Tick:** 45–60 % of it with sleeping off, 78–90 % with sleeping on. Since it still fits the budget, the whole-run reach, k = 32 and 4 **Sub-steps** are kept. Row-segment sleeping (so that a falling stream does not rescan whole rows: 93 % of rows run in a pour while 15 % of chunks are awake) is left to the implementation as an optimization.
+
+The sleeping rule, checked bit-identical with sleeping on and off on every reference scene and both **Lattices**:
+
+- A block is **live** if it writes anything, or if a probability gate with 0 < p < 256 had its preconditions met (another hash could make it fire; e.g. sand `sink` 64, gas `disperse` 192). A chunk owns the blocks whose top-left **Cell** it holds, so it reads a 1-**Cell** halo to the right and below. A chunk with no live block in 4 consecutive processed **Sub-steps** (every offset once) sleeps.
+- Every **Cell** write (Margolus, flow pass, or **Command**) wakes each chunk that reads that **Cell**: its own chunk, and the left or upper neighbor when the **Cell** sits on the chunk's first column or row. Wake-ups are merged after each phase, so that a chunk going to sleep cannot hide a write made in the same phase.
+- The flow pass sleeps by row. Whether a row's pass changes anything does not depend on the hash: every trigger writes, and the hash only picks a side. A row is therefore skipped while its last pass changed nothing and neither it nor the row below was written since.
+
+Considered and rejected:
+- **Bounded reach for steer and drop wake, or fewer Sub-steps on the CPU:** not needed at these figures, and ticket 14 showed that a reach of 64 strands water.
+- **Waking chunks along the whole Empty run:** not needed, since the pass's own writes wake exactly the chunks that change.
