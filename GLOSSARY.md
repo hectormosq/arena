@@ -48,6 +48,10 @@ _Avoid_: Iteration, pass, micro-tick
 The left or right way a fluid **Element** keeps moving laterally, stored in its **Cell**'s state and reversed when that way is blocked; it lets water level under the canonical block model.
 _Avoid_: Velocity, momentum, heading
 
+**Rest**:
+The condition of a fluid **Cell** at the surface that has stopped moving laterally after reversing its **Flow Direction** a few times without falling; any vertical move, or its own **Element** arriving above it (below, for a gas), ends it; a resting **Cell** is not the same as a sleeping chunk.
+_Avoid_: Sleep, frozen, settled
+
 **Command**:
 An external change to a **World**, such as a brush stroke, scheduled for a specific **Tick** and applied at its start.
 _Avoid_: Event, input, action
