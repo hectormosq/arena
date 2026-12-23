@@ -11,10 +11,10 @@ Every **Simulation Backend** (CPU, GPU, and hybrid) advances a **World** with th
 ## Consequences
 
 - No floating point anywhere in **Tick** advancement; every probability in the **Element** property table is a `u8` threshold out of 256. Which **Element** may displace which (only into less dense fluids, never through a powder) is set by ADR-0006.
-- Since each block is processed exactly once per **Sub-step**, the **Cell** needs no clock bit. The **Cell** is one 32-bit word: `element: u8`, `shade: u8`, `state: u16`. Bits 0–1 of `state` hold the **Flow Direction** or **Rest**, and bits 2–3 a reversal counter (amended after the ticket 09 and ticket 10 prototypes, below); the other 12 bits are reserved and zero.
-- No velocity: a **Cell** moves at most one **Cell** per **Sub-step**. Faster motion costs more **Sub-steps** per **Tick**. With **Flow Direction**, leveling a dam break takes about 3.1 · W · d / S **Ticks** (W = basin width, d = final depth, S = **Sub-steps** per **Tick**), and the surface comes down as a straight ramp. Leveling is **not accepted**: it misses the target set in the amendment below and is reopened (see [Prototype Faster Lateral Fluid Flow](https://github.com/hectormosq/arena/issues/14)).
+- Since each block is processed exactly once per **Sub-step**, the **Cell** needs no clock bit. The **Cell** is one 32-bit word: `element: u8`, `shade: u8`, `state: u16`. Bits 0–1 of `state` hold the **Flow Direction** or **Rest**, and bits 2–5 a reversal counter (amended after the ticket 09, 10, and 14 prototypes, below); the other 10 bits are reserved and zero.
+- No velocity: a **Cell** falls or rises at most one **Cell** per **Sub-step**, so faster vertical motion costs more **Sub-steps** per **Tick**. Sideways, a fluid **Cell** may travel up to k **Cells** per **Sub-step** in the row-local flow pass that follows each Margolus **Sub-step** (amendment after the ticket 14 prototype, below). With that pass, the reference dam break levels within 2 **Cells** in 1 930 **Ticks** (32 s) on the square **Lattice**, which meets the target set after ticket 13; hex takes about 5 000 (~83 s), which is accepted.
 - **Commands** are applied only at the start of a **Tick**, in a canonical order. The **Tick** rate is fixed and never derived from frame time; an overloaded backend runs in slow motion instead of changing the result.
-- Chunk sleeping is a pure optimization: a chunk sleeps only if no block in it can change under any hash value. Sleeping must give the same checksum as no sleeping. Because randomness is keyed by position, skipping blocks never shifts the randomness of other blocks.
+- Chunk sleeping is a pure optimization: a chunk sleeps only if no block in it can change under any hash value. Sleeping must give the same checksum as no sleeping. Because randomness is keyed by position, skipping blocks never shifts the randomness of other blocks. The flow pass looks along whole Empty runs in a row, so a change anywhere along a run that touches a chunk can wake it (ticket 14 amendment).
 - The hex 2×2 offset blocks do not hold all six neighbor links equally (a block has 5 of the 6 possible adjacencies, which differ by row parity). Any bias this causes has to be measured, and each **Lattice** needs its own mass-conservation test.
 
 ## Amendment (ticket 09 prototype): Flow Direction
@@ -34,9 +34,9 @@ MVP boundary, confirmed by the user: no velocity or momentum (so no waves when p
 
 Under **Flow Direction**, an isolated fluid **Cell** on a surface bounces between obstacles forever. The border of a still lake also keeps changing: a **Cell** that touches the floor or a wall reverses on every processed **Sub-step**, twice per **Tick**, so the grid looks still from **Tick** to **Tick** but its chunks can never sleep (about 214 000 writes per 60 **Ticks** in a still 1024 × 512 lake). We add **Rest**, using only `state` bits:
 
-- `state` bits 0–1: `00` no direction yet, `10` left, `11` right, `01` at **Rest**. Bits 2–3 count reversals.
+- `state` bits 0–1: `00` no direction yet, `10` left, `11` right, `01` at **Rest**. Bits 2–3 count reversals (widened to bits 2–5 after ticket 14).
 - A **Cell** can tell surface from interior only from the block row where it sees its back neighbor: the **Cell** above it for a liquid, below it for a gas. From the other row, the reversal step does nothing.
-- A surface **Cell** (its back neighbor is not its own **Element**) that is blocked while pointing at a solid or its own **Element** reverses and counts. At the third reversal it comes to **Rest** and makes no lateral moves.
+- A surface **Cell** (its back neighbor is not its own **Element**) that is blocked while pointing at a solid or its own **Element** reverses and counts. At the third reversal (the fifteenth since ticket 14) it comes to **Rest** and makes no lateral moves.
 - An interior **Cell** (its back neighbor is its own **Element**) never rests, and its counter stays 0. Blocked by its own **Element**, it forgets its direction (`00`) instead of reversing; blocked by a solid, it reverses. Seeing its own **Element** behind it also wakes a resting **Cell**.
 - **Rest** suppresses lateral moves only. Falls and density swaps still apply, and any vertical move wakes the **Cell** and zeroes the counter.
 
@@ -58,3 +58,34 @@ The acceptance target is now: on the 1920 × 1080 reference **World** at **Cell 
 Considered and rejected:
 - **More Sub-steps per Tick:** Falling and lateral flow both move one **Cell** per **Sub-step**, so **Sub-steps** speed both up together. Leveling always takes about 595 / N times as long as a fall across the screen. At **Cell Size** 1, even 16 **Sub-steps** need about 11 min. A **World** may still choose up to 16 **Sub-steps** (fixed per **World**, ADR-0004), but they do not count toward the target, and the performance target is held at 4.
 - **A coarser default Cell Size (4 with 16 Sub-steps, or 8 with 4):** Meets 60 s (about 42 s and 41 s), but a fall across the screen takes 0.3–0.6 s, and the 2M-**Cell** **World** at 1 px per **Cell** would no longer be the default.
+
+## Amendment (ticket 14 prototype): Flow pass
+
+Leveling was limited by flux, not by how fast one **Cell** moves. Only the top of each terrace can move sideways (interior **Cells** are blocked by their own **Element**), so about one **Cell** per **Sub-step** crosses any column, in single file, and time grows with W · d. Faster single **Cells** alone (up to k **Cells** per **Sub-step**, any k from 4 to 64) gave about the same time.
+
+We add a row-local **flow pass** after each Margolus **Sub-step**. Only **Elements** with `flow` on and the liquid **Archetype** take part. Each row reads the row below as it was before the pass, so the result does not depend on row order (checked bit-identical when run bottom-up from a snapshot) and a GPU can run one thread group per row. A **Cell** is *supported* when no **Cell** below it (neither of the two, on hex) holds a lighter fluid; a *step down* is an Empty **Cell** that is not supported.
+
+1. **Steer:** a run of liquid in the row whose neighboring Empty run holds a step down on exactly one side turns, as a whole, toward that side; each supported **Cell** of the run takes that **Flow Direction** and clears its counter.
+2. **Aim:** a supported **Cell** with no direction yet and Empty beside it faces that side (the hash breaks a tie).
+3. **Drop wake:** a supported resting **Cell** whose neighboring Empty run holds a step down faces it (the hash breaks a tie) and clears its counter. A level lake has no step down, so it stays at **Rest**.
+4. **Glide and leap:** a supported **Cell** with a direction moves up to k = 32 **Cells** through Empty **Cells** only. A run that starts over open air (leaving a face) may keep crossing air; once it has passed over support, it stops on the next step down and falls from there.
+5. **Platoon:** a **Cell** directly behind a moving **Cell** with the same direction moves by the same amount, up to 64 **Cells** behind the head.
+6. Two heads facing each other across one gap split it; `pcg4d(x, y, global_substep, world_seed ^ salt)` gives an odd middle **Cell** to one side. The write-back is a permutation (movers to their targets, displaced Empty **Cells** to the vacated places in order), so mass is conserved by construction.
+
+**Rest** now needs 15 reversals instead of 3; the counter uses `state` bits 2–5. With 3, fast **Cells** came to **Rest** on the terraces and leveling stalled at a spread of 10–13 **Cells**.
+
+Measured with 4 **Sub-steps** (bench and raw results on the throwaway branch [`prototype/14-lateral-flow`](https://github.com/hectormosq/arena/tree/prototype/14-lateral-flow/.scratch/falling-sand-architecture/prototypes/14-lateral-flow)): the reference dam break levels within 2 **Cells** in 1 930 **Ticks** (32 s) on square, against about 160 700 before; on hex the spread is still 8 at 4 000 **Ticks**, about 5 000 (~83 s) extrapolated. Both **Lattices** conserve mass, replay exactly, reach zero writes in a still lake, drain a lake completely through a hole in its floor, and keep a centered pour within the 10-**Cell** drift bound (hex −0.8 to −4.6, now leaning left; square within ±0.9). Falling is unchanged, so a fall across the screen still takes about 4.5 s.
+
+Accepted by the user:
+- **k = 32**, although water now moves sideways up to 32 times faster than it falls: a dam collapses in about a second, and air pockets are briefly trapped and rise out.
+- **Hex misses the target by about 1.4×.** The target applies to the default **Lattice** (square, ADR-0002), and hex was only to be measured. On hex the dam collapses slowly at first, because a face **Cell** on an odd row has an Empty **Cell** below it, counts as unsupported, and drips down the face instead of leaving. A hex-specific fix is deferred.
+- **Reach along the whole Empty run** for steer and drop wake. On the GPU this is one segmented scan per row, at the same cost for any reach. Sleeping still never changes the result, but a chunk can only sleep while no Empty run that touches it has changed, which widens chunk wake-up along the row. To revisit if the row scan dominates the CPU **Tick**.
+- **Cost:** the pass adds about one more read and write of the grid per **Sub-step**. In the unoptimized JS prototype it took 2.7× (square) and 6.7× (hex) the time of a Margolus **Sub-step**; the CPU backend at 2M **Cells** is the risk to measure.
+
+Considered and rejected:
+- **Glide alone (up to k Cells along support, any k):** Flux stays single file, so time barely changes with k; fast **Cells** come to **Rest** on terraces and leveling stalls.
+- **Several lateral micro-passes per Sub-step:** The same **Rest** stall, and k full-grid passes cost more than one row pass.
+- **Leap without stopping after support:** Water skated over a hole and bounced across it forever.
+- **Drop wake within 64 Cells:** 7 % of a lake stayed stranded on a shelf when the gap to the hole grew past 64 **Cells**; within 256, 1–6 **Cells** remained.
+- **Hex support from one Cell below:** Faster at first, slower overall (960 × 540: 2 020 **Ticks** against 1 340).
+- **More Sub-steps for hex Worlds:** Not measured; would cost about 50 % more per **Tick**, and the ticket 13 decision keeps extra **Sub-steps** out of the target.

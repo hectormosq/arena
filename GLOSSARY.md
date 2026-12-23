@@ -45,7 +45,7 @@ A single discrete advancement of the physical simulation across active **Cells**
 _Avoid_: Frame, draw call
 
 **Sub-step**:
-One of a fixed number of passes within a **Tick**, during which any **Element** moves at most one **Cell**.
+One of a fixed number of passes within a **Tick**, during which any **Element** falls or rises at most one **Cell**, while a fluid may travel several **Cells** sideways.
 _Avoid_: Iteration, pass, micro-tick
 
 **Flow Direction**:
