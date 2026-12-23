@@ -60,6 +60,10 @@ _Avoid_: Sleep, frozen, settled
 An external change to a **World**, such as a brush stroke, scheduled for a specific **Tick** and applied at its start.
 _Avoid_: Event, input, action
 
+**Brush**:
+The tool that turns a user's stroke into **Commands** that write one **Element** (or **Empty**) into a shape of a given size; what it will write is shown before it is applied.
+_Avoid_: Pencil, stamp, tool
+
 **Transition**:
 A declared rule that turns one **Element** into another, such as a phase change; besides **Commands**, it is the only way the amount of an **Element** in a **World** may change.
 _Avoid_: Reaction, conversion, mutation
